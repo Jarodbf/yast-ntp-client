@@ -17,9 +17,12 @@ module Yast
       @cmdline = {
         "id"         => "ntp-client",
         # command line help text for NTP client module
-        "help"       => _(
-          "Please use 'chronyc' instead."
-        ),
+        "help"       => if NtpClient.debian?
+                          # Debian port: systemd-timesyncd
+                          _("Please use 'timedatectl' instead.")
+                        else
+                          _("Please use 'chronyc' instead.")
+                        end,
         "guihandler" => fun_ref(method(:GuiHandler), "boolean ()")
       }
     end

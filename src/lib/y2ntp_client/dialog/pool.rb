@@ -42,6 +42,15 @@ module Y2NtpClient
               Widgets::TestButton.new(@address_widget)
             )
           ),
+          *options_widgets
+        )
+      end
+
+      # Debian port: systemd-timesyncd has no per-server options
+      def options_widgets
+        return [] if Yast::NtpClient.debian?
+
+        [
           VSpacing(),
           HBox(
             HSpacing(),
@@ -49,7 +58,7 @@ module Y2NtpClient
             HSpacing(),
             Widgets::Offline.new(@options)
           )
-        )
+        ]
       end
 
       def next_button

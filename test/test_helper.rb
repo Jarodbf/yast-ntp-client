@@ -5,11 +5,21 @@ require "yast"
 require "yast/rspec"
 require "yaml"
 require "pathname"
+require "y2ntp_client/debian"
 
 TESTS_PATH = Pathname.new(File.dirname(__FILE__))
 DATA_PATH = TESTS_PATH.join("data")
 
+# Debian port: "Packages" belongs to SUSE's installer (yast2-packager, not ported)
+Yast::RSpec::Helpers.define_yast_module("Packages", methods: [:addAdditionalPackage])
+
 RSpec.configure do |config|
+  # Debian port: the SUSE tests run in SUSE mode (chrony); the Debian tests
+  # (systemd-timesyncd) are tagged with "debian: true"
+  config.before(:each) do |example|
+    allow(Y2NtpClient).to receive(:debian?).and_return(!!example.metadata[:debian])
+  end
+
   config.mock_with :rspec do |mocks|
     # If you misremember a method name both in code and in tests,
     # will save you.

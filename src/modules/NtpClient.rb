@@ -9,6 +9,9 @@
 require "yast"
 require "yaml"
 require "cfa/chrony_conf"
+require "cfa/timesyncd_conf"
+require "y2ntp_client/sntp"
+require "y2ntp_client/debian"
 require "yast2/target_file" # required to cfa work on changed scr
 require "ui/text_helpers"
 require "erb"
@@ -56,6 +59,8 @@ module Yast
 
     # Package which is needed for saving NTP configuration into system
     REQUIRED_PACKAGE = "chrony".freeze
+    # Debian port: Debian's default time synchronization service
+    DEBIAN_REQUIRED_PACKAGE = "systemd-timesyncd".freeze
 
     def main
       textdomain "ntp-client"
@@ -71,7 +76,7 @@ module Yast
       Yast.import "ProductFeatures"
       Yast.import "Report"
       Yast.import "Service"
-      Yast.import "SLPAPI"
+      # Debian port: "SLPAPI" (yast2-slp, SUSE only) is imported by DetectNtpServers
       Yast.import "Stage"
       Yast.import "String"
       Yast.import "Summary"
@@ -141,7 +146,29 @@ module Yast
 
     # CFA instance for reading/writing /etc/chrony.conf
     def ntp_conf
-      @ntp_conf ||= CFA::ChronyConf.new
+      @ntp_conf ||= debian? ? CFA::TimesyncdConf.new : CFA::ChronyConf.new
+    end
+
+    # Debian port
+    # @return [Boolean] whether the system is Debian (systemd-timesyncd)
+    def debian?
+      Y2NtpClient.debian?
+    end
+
+    # Debian port
+    # @return [Boolean] whether chrony is installed instead of systemd-timesyncd
+    def chrony_installed?
+      ::File.exist?("/usr/sbin/chronyd")
+    end
+
+    # @return [String] package of the time synchronization service
+    def required_package
+      debian? ? DEBIAN_REQUIRED_PACKAGE : REQUIRED_PACKAGE
+    end
+
+    # @return [String] file written for the NTP sources
+    def ntp_file
+      debian? ? CFA::TimesyncdConf::PATH : NTP_FILE
     end
 
     # Abort function
@@ -172,6 +199,7 @@ module Yast
     # @return [Integer] exit code of sync command
     def sync_once(server)
       log.info "Running one time sync with #{server}"
+      return debian_sync_once(server) if debian?
 
       # -q: set system time and quit
       # -t: timeout in seconds
@@ -286,7 +314,7 @@ module Yast
     end
 
     def read_ntp_conf
-      if !FileUtils.Exists(NTP_FILE)
+      if !debian? && !FileUtils.Exists(NTP_FILE)
         log.error("File #{NTP_FILE} does not exist")
         return false
       end
@@ -320,6 +348,8 @@ module Yast
     # synchronize_time and sync_interval variables
     # Return updated value of synchronize_time
     def ReadSynchronization
+      # Debian port: no synchronization without daemon (timesyncd is the daemon)
+      return false if debian?
       return false unless ::File.exist?(TIMER_PATH)
 
       timer_content = ::File.read(TIMER_PATH)
@@ -356,17 +386,27 @@ module Yast
       # read current settings
       return false if !go_next
 
-      if !Mode.installation && !Package.CheckAndInstallPackagesInteractive(["chrony"])
+      # Debian port: chrony and systemd-timesyncd exclude each other; YaST
+      # configures only timesyncd and must not replace a chrony chosen by the admin
+      if debian? && chrony_installed?
+        Report.Error(_("chrony is installed: YaST configures only systemd-timesyncd, "                        "Debian's default time service.
+Configure chrony in /etc/chrony/."))
+        return false
+      end
+
+      if !Mode.installation && !Package.CheckAndInstallPackagesInteractive([required_package])
         log.info("Package::CheckAndInstallPackagesInteractive failed")
         return false
       end
 
-      @run_service = Service.Enabled(@service_name)
+      @run_service = Service.Enabled(service_name)
 
       # Poke to /var/lib/YaST if there is Active Directory controller address dumped in .ycp file
       read_ad_address!
 
       ProcessNtpConf()
+      # Debian port: the policy is stored with the servers (see TimesyncdConf)
+      @ntp_policy = ntp_conf.static ? "" : DEFAULT_NTP_POLICY if debian? && @config_has_been_read
       ReadSynchronization()
 
       return false if !go_next
@@ -401,9 +441,13 @@ module Yast
       # write settings
       return false if !go_next
 
-      Report.Error(Message.CannotWriteSettingsTo("/etc/chrony.conf")) if !write_ntp_conf
+      # Debian port: "Static" policy = servers received by DHCP ignored
+      ntp_conf.static = @ntp_policy.empty? if debian?
+      Report.Error(Message.CannotWriteSettingsTo(ntp_file)) if !write_ntp_conf
 
-      if netconfig?
+      if debian?
+        log.info("Debian: the DHCP servers are handled by the timesyncd configuration")
+      elsif netconfig?
         write_and_update_policy
       else
         log.info("There is no netconfig, skipping policy write")
@@ -414,7 +458,7 @@ module Yast
 
       check_service
 
-      update_timer_settings
+      update_timer_settings unless debian?
 
       return false if !go_next
 
@@ -556,6 +600,12 @@ module Yast
     # @return [Boolean] true if stderr does not include lookup error and exit
     # code is 0
     def ntp_test(server, ip_version = 4)
+      if debian?
+        offset = Y2NtpClient::Sntp.offset(server, ip_version: ip_version)
+        log.info("SNTP test of #{server} (IPv#{ip_version}): offset #{offset.inspect}")
+        return !offset.nil?
+      end
+
       output = SCR.Execute(
         path(".target.bash_output"),
         # -t : seconds of timeout
@@ -599,6 +649,11 @@ module Yast
     # @param [Symbol] method symbol method of the detection (only `slp suported ATM)
     # @return a list of found NTP servers
     def DetectNtpServers(method)
+      if method == :slp && debian?
+        log.warn "SLP detection of NTP servers is not available on Debian"
+        return []
+      end
+
       if method == :slp
         required_package = "yast2-slp"
 
@@ -620,6 +675,7 @@ module Yast
           end
         end
 
+        Yast.import "SLPAPI"
         servers = SLPAPI.FindSrvs("service:ntp", "")
         server_names = Builtins.maplist(servers) do |m|
           Ops.get_string(m, "pcHost", "")
@@ -650,6 +706,12 @@ module Yast
     publish variable: :synchronize_time, type: "boolean"
     publish variable: :sync_interval, type: "integer"
     publish variable: :service_name, type: "string"
+
+    # Debian port: systemd-timesyncd (defined after "publish", which defines
+    # the plain reader)
+    def service_name
+      debian? ? "systemd-timesyncd" : @service_name
+    end
     publish variable: :ntp_policy, type: "string"
     publish variable: :ntp_selected, type: "boolean"
     publish variable: :ad_controller, type: "string"
@@ -815,7 +877,7 @@ module Yast
       begin
         ntp_conf.save
       rescue StandardError => e
-        log.error("Failed to write #{NTP_FILE}: #{e.message}")
+        log.error("Failed to write #{ntp_file}: #{e.message}")
         return false
       end
 
@@ -859,6 +921,8 @@ module Yast
     # * When enabling, it tries to restart the services unless it's in write
     #   only mode.
     def check_service
+      return debian_check_service if debian?
+
       # fallbacks to false if not defined
       wait_service_required = ProductFeatures.GetBooleanFeature("globals", "precise_time")
       if @run_service
@@ -886,6 +950,38 @@ module Yast
         Service.Stop(@service_name)
         Service.Stop(@wait_service_name)
       end
+    end
+
+    # Debian port: systemd-timesyncd is enabled with "timedatectl set-ntp",
+    # like the desktop environments do; restarted to read the new servers
+    def debian_check_service
+      SCR.Execute(path(".target.bash"), "/usr/bin/timedatectl set-ntp #{@run_service}")
+      if @run_service
+        if !Service.Enabled(service_name) && !Service.Enable(service_name)
+          Report.Error(Message.CannotAdjustService(service_name))
+        end
+        if !@write_only && !Service.Restart(service_name)
+          Report.Error(_("Cannot restart \"%s\" service.") % service_name)
+        end
+      else
+        Report.Error(Message.CannotAdjustService(service_name)) if !Service.Disable(service_name)
+        Service.Stop(service_name)
+      end
+    end
+
+    # Debian port: sets the clock once from an SNTP answer
+    # @return [Integer] 0 on success (like the exit code of chronyd -q)
+    def debian_sync_once(server)
+      offset = Y2NtpClient::Sntp.offset(server, timeout: 10)
+      if offset.nil?
+        log.error "No answer from the NTP server #{server}"
+        return 1
+      end
+
+      time = format("%.3f", Time.now.to_f + offset)
+      ret = SCR.Execute(path(".target.bash_output"), "/usr/bin/date --set=@#{time}")
+      log.info "Clock set from #{server} (offset #{offset.round(3)} s): #{ret.inspect}"
+      ret["exit"]
     end
 
     def timer_content

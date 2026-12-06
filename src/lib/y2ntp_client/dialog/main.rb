@@ -61,7 +61,14 @@ module Y2NtpClient
       end
 
       def hardware_clock_widgets
-        if Yast::NtpClient.ntp_conf.hardware_clock?
+        if Yast::NtpClient.debian? && Yast::NtpClient.ntp_conf.pools.empty?
+          # Debian port: FallbackNTP of systemd-timesyncd
+          [
+            Left(Label(_("No server in the list: the default Debian servers " \
+              "(debian.pool.ntp.org) are used."))),
+            VSpacing(1)
+          ]
+        elsif Yast::NtpClient.ntp_conf.hardware_clock?
           [
             Label(_("Hardware clock configured as source. YaST will keep it untouched.")),
             VSpacing(1)

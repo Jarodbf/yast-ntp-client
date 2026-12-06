@@ -24,6 +24,13 @@ module Y2NtpClient
       end
 
       def help
+        if Yast::NtpClient.debian?
+          # Debian port: no netconfig; see CFA::TimesyncdConf
+          return _("<p>The NTP servers may be provided by the local network over DHCP " \
+            "(interfaces configured by ifupdown). <b>Dynamic</b> uses them in addition " \
+            "to the servers of the list, <b>Static</b> uses only the servers of the list.</p>")
+        end
+
         # TRANSLATORS: configuration source combo box help, %{manual} is a
         # manual page reference, e.g. "man 8 netconfig"
         format(_("<p>The NTP configuration may be provided by the local network over DHCP. " \
@@ -33,7 +40,8 @@ module Y2NtpClient
       end
 
       def opt
-        [:editable]
+        # Debian port: no netconfig, so no custom policy
+        Yast::NtpClient.debian? ? [] : [:editable]
       end
 
       def items
@@ -43,6 +51,8 @@ module Y2NtpClient
           # TRANSLATORS: combo box item
           ["auto", _("Dynamic")]
         ]
+        return items if Yast::NtpClient.debian?
+
         current_policy = Yast::NtpClient.ntp_policy
         items << [current_policy, current_policy] if !["", "auto"].include?(current_policy)
 
@@ -90,6 +100,11 @@ module Y2NtpClient
       end
 
       def items
+        # Debian port: systemd-timesyncd is always a daemon
+        if Yast::NtpClient.debian?
+          return [["never", _("Only &Manually")], ["boot", _("Now and on &Boot")]]
+        end
+
         [
           # radio button
           ["never", _("Only &Manually")],
@@ -119,6 +134,12 @@ module Y2NtpClient
       end
 
       def help
+        if Yast::NtpClient.debian?
+          return _("<p><b><big>Start NTP Daemon</big></b><br>\n" \
+            "Select whether to start the time synchronization service (systemd-timesyncd) " \
+            "now and on every system boot.</p>")
+        end
+
         _(
           "<p><b><big>Start NTP Daemon</big></b><br>\n"                                        \
           "Select whether to start the NTP daemon now and on every system boot. \n"            \

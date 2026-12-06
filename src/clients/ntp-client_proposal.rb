@@ -548,7 +548,9 @@ module Yast
     def ui_try_save
       argmap = {}
       Ops.set(argmap, "ntpdate_only", false)
-      Ops.set(argmap, "run_service", NtpClient.run_service)
+      # Debian port: "Synchronize with NTP Server" in the time dialog turns
+      # systemd-timesyncd on (there is no synchronization without daemon)
+      Ops.set(argmap, "run_service", NtpClient.debian? || NtpClient.run_service)
       if Stage.initial
         Ops.set(argmap, "ntpdate_only", true) if UI.QueryWidget(Id(:ntp_save), :Value) == false
         Ops.set(argmap, "run_service", true) if UI.QueryWidget(Id(:run_service), :Value)
@@ -603,11 +605,11 @@ module Yast
         Yast.import "Packages"
         Packages.addAdditionalPackage(NtpClientClass::REQUIRED_PACKAGE)
       # Otherwise, prompt user for confirming pkg installation
-      elsif !Package.CheckAndInstallPackages([NtpClientClass::REQUIRED_PACKAGE])
+      elsif !Package.CheckAndInstallPackages([NtpClient.required_package])
         Report.Error(
           Builtins.sformat(
             _("Synchronization with NTP server is not possible\nwithout package %1 installed."),
-            NtpClientClass::REQUIRED_PACKAGE
+            NtpClient.required_package
           )
         )
       end
